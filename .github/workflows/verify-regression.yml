@@ -1,0 +1,61 @@
+name: Verify regression
+on:
+  push:
+    branches: [verify/nil-start-stop-suite]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          ref: 7067fc5fd7302b9be5419517543a4a2327c00119
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Check revision and formatting
+        run: |
+          go version
+          git log -1 --format='%H %an <%ae> %cn <%ce>'
+          test "$(git rev-parse HEAD)" = "7067fc5fd7302b9be5419517543a4a2327c00119"
+          test "$(git rev-parse HEAD^)" = "e214278568d0699addc836796b220d669ff66429"
+          test -z "$(gofmt -l errors.go job.go scheduler_test.go)"
+      - name: Reproduce on the original code with the new test
+        run: |
+          # Leave the error declarations in place so the new cases compile.
+          git restore --source=HEAD^ -- job.go
+          for option in WithStartAt WithStopAt; do
+            if go test -count=1 -v -run "^TestScheduler_NewJobErrors$/^${option}_nil_option$" . > "$RUNNER_TEMP/before.log" 2>&1; then
+              cat "$RUNNER_TEMP/before.log"
+              exit 1
+            fi
+            cat "$RUNNER_TEMP/before.log"
+            grep -F -- "--- FAIL: TestScheduler_NewJobErrors/${option}_nil_option" "$RUNNER_TEMP/before.log"
+            grep -F 'panic: runtime error' "$RUNNER_TEMP/before.log"
+          done
+          git restore -- job.go
+          git diff --exit-code
+      - name: Verify the fix
+        run: |
+          go test -count=1 -v -run '^TestScheduler_NewJobErrors$' .
+          go vet .
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a
+        with:
+          version: v2.15.0
+          install-only: true
+          skip-cache: true
+      - name: Check lint
+        run: |
+          golangci-lint run --fix=false --new-from-rev=HEAD^
+          make lint
+          # The project config has fix enabled and rewrites older tests.
+          git diff --stat
+          git restore -- scheduler_test.go
+          git diff --exit-code
+      - name: Run the suite with the race detector
+        run: make test
