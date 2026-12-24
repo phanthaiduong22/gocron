@@ -1,0 +1,48 @@
+name: Verify regression
+on:
+  push:
+    branches: [verify/atomic-update]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          ref: 05ecdd406628744fccbae0b9cbe544dc9def4d9a
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c
+        with:
+          go-version: stable
+          cache: false
+      - name: Check revision and formatting
+        run: |
+          go version
+          git log -1 --format='%H %an <%ae> %cn <%ce>'
+          test "$(git rev-parse HEAD)" = "05ecdd406628744fccbae0b9cbe544dc9def4d9a"
+          test "$(git rev-parse HEAD^)" = "bd1902df52c07a5b0b12228a853b671d8abc9cac"
+          test -z "$(gofmt -l scheduler.go errors.go scheduler_test.go)"
+      - name: Reproduce on the original code with the new test
+        run: |
+          git restore --source=HEAD^ -- scheduler.go errors.go
+          if go test -count=1 -v -run '^TestScheduler_UpdatePreservesJobID$' . > "$RUNNER_TEMP/before.log" 2>&1; then
+            cat "$RUNNER_TEMP/before.log"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/before.log"
+          grep -F -- '--- FAIL: TestScheduler_UpdatePreservesJobID' "$RUNNER_TEMP/before.log"
+          git restore -- scheduler.go errors.go
+          git diff --exit-code
+      - name: Verify the fix
+        run: |
+          go test -count=1 -v -run '^TestScheduler_UpdatePreservesJobID$' .
+          go test -race -count=12 -run '^TestScheduler_(DuplicateJobID|ConcurrentUpdates|UpdatePreservesJobID)
+      - name: Run the suite with the race detector
+        run: go test -race -count=1 ./...
+ .
+          go vet .
+      - name: Run the suite with the race detector
+        run: go test -race -count=1 ./...
